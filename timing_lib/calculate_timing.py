@@ -1,6 +1,24 @@
+import logging
+import sys
 import time
 import threading
 from dataclasses import dataclass
+
+
+def _to_level(level) -> int:
+    """Accept a logging level as an int (logging.DEBUG) or a name ("DEBUG")."""
+    if isinstance(level, str):
+        resolved = logging.getLevelName(level.upper())
+        if not isinstance(resolved, int):
+            raise ValueError(f"Unknown log level: {level!r}")
+        return resolved
+    return level
+
+
+def _caller_logger(depth: int) -> logging.Logger:
+    """Logger of the module `depth` frames above this helper's caller."""
+    name = sys._getframe(depth + 1).f_globals.get("__name__", "__main__")
+    return logging.getLogger(name)
 
 
 @dataclass
@@ -53,16 +71,29 @@ class TimingCollector:
     # ------------------------------------------------------------------ #
     # Recording
     # ------------------------------------------------------------------ #
-    def record(self, name: str) -> "_TimingContext":
+    def record(self, name: str, level=logging.INFO, logger: logging.Logger = None):
         """Return a context manager that times the wrapped code block.
 
         Usage:
-            with collector.record("db_fetch"):
+            with collector.record("db_fetch"):                    # INFO block
                 do_work()
+            with collector.record("db_detail", level="DEBUG"):    # DEBUG block
+                do_work()
+
+        The timing is recorded only if the calling module's logger has `level`
+        enabled. E.g. with the module at INFO, INFO blocks are recorded and
+        DEBUG blocks are skipped; with the module at DEBUG, both are recorded.
+
+        `logger` overrides which logger's level is checked (default: the logger
+        named after the calling module, i.e. logging.getLogger(__name__)).
 
         On success the timing is added to metric_ok, on exception it is
         added to metric_exp and the exception is re-raised.
         """
+        if logger is None:
+            logger = _caller_logger(1)
+        if not logger.isEnabledFor(_to_level(level)):
+            return _NullContext()
         return _TimingContext(self, name)
 
     def _add(self, bucket: dict, name: str, elapsed_ms: float) -> None:
@@ -113,6 +144,16 @@ class TimingCollector:
         return snapshot
 
 
+class _NullContext:
+    """No-op context manager used when a block's level is not enabled."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return False
+
+
 class _TimingContext:
     """Context manager that times a code block using __enter__ / __exit__."""
 
@@ -140,16 +181,20 @@ class _TimingContext:
 _default_collector = TimingCollector()
 
 
-def record_timing(name: str):
+def record_timing(name: str, level=logging.INFO, logger: logging.Logger = None):
     """Context manager using the default collector.
 
     Usage:
         from timing_lib.calculate_timing import record_timing
 
-        with record_timing("db_fetch"):
+        with record_timing("db_fetch"):                   # recorded at INFO and DEBUG
+            do_work()
+        with record_timing("db_detail", level="DEBUG"):   # recorded at DEBUG only
             do_work()
     """
-    return _default_collector.record(name)
+    if logger is None:
+        logger = _caller_logger(1)
+    return _default_collector.record(name, level, logger)
 
 
 def get_metrics() -> dict:

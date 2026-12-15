@@ -47,6 +47,32 @@ logger.info("timing metrics: %s", metrics)
 The `with` block can wrap `await` calls. The measured time is wall-clock time
 and includes time spent waiting.
 
+### Log-level gating
+
+Each timed block has a level (default `INFO`). The block is timed only if the
+**calling module's logger** has that level enabled:
+
+```python
+logger = get_logger(__name__)               # module at INFO
+
+with record_timing("fetch_user"):                    # INFO block  -> recorded
+    ...
+with record_timing("fetch_detail", level="DEBUG"):   # DEBUG block -> skipped
+    ...
+```
+
+| Module level | INFO blocks | DEBUG blocks |
+|--------------|-------------|--------------|
+| `INFO`       | recorded    | skipped      |
+| `DEBUG`      | recorded    | recorded     |
+
+This applies to both `metric_ok` and `metric_exp`. A skipped block costs almost
+nothing and never changes your code's behaviour or exceptions. `level` accepts
+`logging.DEBUG` or `"DEBUG"`. To check a different logger, pass
+`logger=some_logger`. Note the logger is looked up by the calling module's
+`__name__`, so make sure that module's logger level is set (`get_logger` does
+this).
+
 ### Metrics format
 
 ```python
